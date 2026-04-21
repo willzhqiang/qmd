@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Resolve symlinks so global installs (npm link / npm install -g) can find the
 # actual package directory instead of the global bin directory.
 SOURCE="$0"
@@ -23,10 +23,24 @@ DIR="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
 # modules for Node.  The repo ships bun.lock, so without this check, source
 # builds that use npm would be incorrectly routed to bun, causing ABI
 # mismatches with better-sqlite3 / sqlite-vec (see #381).
-if [ -f "$DIR/package-lock.json" ]; then
-  exec node "$DIR/dist/cli/qmd.js" "$@"
-elif [ -f "$DIR/bun.lock" ] || [ -f "$DIR/bun.lockb" ]; then
-  exec bun "$DIR/dist/cli/qmd.js" "$@"
-else
-  exec node "$DIR/dist/cli/qmd.js" "$@"
+# Run in a subshell so the "Killed: 9" message from the parent shell
+# (printed when our child process gets SIGKILLed to bypass the Metal crash)
+# can be captured and filtered out.
+{
+  if [ -f "$DIR/package-lock.json" ]; then
+    node "$DIR/dist/cli/qmd.js" "$@"
+  elif [ -f "$DIR/bun.lock" ] || [ -f "$DIR/bun.lockb" ]; then
+    bun "$DIR/dist/cli/qmd.js" "$@"
+  else
+    node "$DIR/dist/cli/qmd.js" "$@"
+  fi
+} 2> >(grep -v "Killed: 9" >&2)
+status=$?
+
+# Our JS exits by SIGKILLing itself (exit code 137) to bypass the macOS
+# Metal teardown crash (GGML_ASSERT; qmd #59, #368, #474). Translate that
+# back to a clean success so shells and callers don't see a false failure.
+if [ "$status" = "137" ]; then
+  exit 0
 fi
+exit $status

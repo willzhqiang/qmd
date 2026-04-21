@@ -1360,21 +1360,46 @@ export class LlamaCpp implements LLM {
       this.inactivityTimer = null;
     }
 
-    // Disposing llama cascades to models and contexts automatically
-    // See: https://node-llama-cpp.withcat.ai/guide/objects-lifecycle
-    // Note: llama.dispose() can hang indefinitely, so we use a timeout
-    if (this.llama) {
-      const disposePromise = this.llama.dispose();
-      const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, 1000));
-      await Promise.race([disposePromise, timeoutPromise]);
+    // Dispose contexts first (Metal residency sets hold references to contexts).
+    // If we dispose the llama instance while contexts still exist, the native
+    // ggml-metal destructor will fire during process exit with leftover
+    // residency sets and abort with GGML_ASSERT([rsets->data count] == 0).
+    for (const ctx of this.embedContexts) {
+      try {
+        await ctx.dispose();
+      } catch {}
     }
-
-    // Clear references
+    for (const ctx of this.rerankContexts) {
+      try {
+        await ctx.dispose();
+      } catch {}
+    }
     this.embedContexts = [];
     this.rerankContexts = [];
-    this.embedModel = null;
-    this.generateModel = null;
-    this.rerankModel = null;
+
+    // Dispose models explicitly before the top-level llama instance so
+    // each model's residency set gets cleaned up in the correct order.
+    if (this.embedModel) {
+      try { await this.embedModel.dispose(); } catch {}
+      this.embedModel = null;
+    }
+    if (this.generateModel) {
+      try { await this.generateModel.dispose(); } catch {}
+      this.generateModel = null;
+    }
+    if (this.rerankModel) {
+      try { await this.rerankModel.dispose(); } catch {}
+      this.rerankModel = null;
+    }
+
+    // Finally dispose the llama instance. Give it up to 5s — Metal needs
+    // more than the previous 1s to release every residency set on exit,
+    // otherwise we crash in __cxa_finalize_ranges.
+    if (this.llama) {
+      const disposePromise = this.llama.dispose();
+      const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, 5000));
+      await Promise.race([disposePromise, timeoutPromise]);
+    }
     this.llama = null;
 
     // Clear any in-flight load/create promises

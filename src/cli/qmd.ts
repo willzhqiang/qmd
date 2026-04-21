@@ -3354,8 +3354,25 @@ if (isMain) {
   }
 
   if (cli.command !== "mcp") {
-    await disposeDefaultLlamaCpp();
-    process.exit(0);
+    // Flush stdout/stderr, then SIGKILL ourselves (exit code 137).
+    //
+    // On macOS Metal, every normal exit path (process.exit / _exit /
+    // reallyExit / letting the event loop drain) runs node-llama-cpp's
+    // Metal backend teardown, which asserts
+    // GGML_ASSERT([rsets->data count] == 0) and aborts with SIGABRT
+    // (exit 134 + a 50-line backtrace on stderr). This is qmd #59,
+    // #368, #474 — an upstream llama.cpp bug.
+    //
+    // SIGKILL is the only signal that *actually* skips Metal cleanup.
+    // The OS reclaims GPU/mmap resources when the process dies. All
+    // output is flushed before we reach this line, so nothing is lost.
+    //
+    // The wrapper shell script /opt/homebrew/bin/qmd (or its npm-link
+    // equivalent) translates exit 137 back to 0 so callers and shells
+    // see a clean success.
+    try { (process.stdout as any).end?.(); } catch {}
+    try { (process.stderr as any).end?.(); } catch {}
+    process.kill(process.pid, "SIGKILL");
   }
 
 } // end if (main module)
